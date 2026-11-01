@@ -23,7 +23,9 @@ if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height
 // Human progress goes to stderr only; stdout keeps the final summary line.
 const clockStart = performance.now();
 const stage = (label) =>
-  process.stderr.write(`[cosmos ${width}x${height}] ${label} (${((performance.now() - clockStart) / 1000).toFixed(1)}s)\n`);
+  process.stderr.write(
+    `[cosmos ${width}x${height}] ${label} (${((performance.now() - clockStart) / 1000).toFixed(1)}s)\n`,
+  );
 
 stage("starting GPU");
 const gpu = await init({ requiredLimits: { maxTextureDimension2D: Math.max(width, height) } });
