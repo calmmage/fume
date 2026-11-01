@@ -41,6 +41,9 @@ const id = process.argv[2] ?? "draft";
 const width = Number(process.argv[3] ?? 1200);
 const height = Number(process.argv[4] ?? 750);
 const seconds = Number(process.argv[5] ?? 24);
+// Human progress goes to stderr only; stdout stays the JSON report.
+const clockStart = performance.now();
+const log = (message) => process.stderr.write(`[calibrate ${id}] ${message} (${((performance.now() - clockStart) / 1000).toFixed(1)}s)\n`);
 const configuration = process.argv[6] ? JSON.parse(process.argv[6]) : [];
 const setup = createChallengeSetup(id, width, height, DEFAULT_PARAMS, DEFAULT_LOOK);
 if (process.argv[7]) {
@@ -54,6 +57,7 @@ for (const item of configuration) {
   if (item.h) gadget.h = item.h;
   setup.world.gadgets.push(gadget);
 }
+log(`starting GPU, simulating ${seconds}s at ${width}x${height}`);
 const gpu = await init();
 const errors = [];
 gpu.onError((error) => errors.push(error.message));
@@ -85,13 +89,16 @@ try {
     progress = advanceChallengeProgress(progress, { ...sample, at: tick / 60 });
     if (progress.complete && completedAt === null) completedAt = tick / 60;
     if (tick % 120 === 0) observations.push({ at: tick / 60, ...sample });
+    if (tick % 300 === 0) log(`simulated ${tick / 60}s of ${seconds}s, fill ${sample.fill.toFixed(3)}, coverage ${sample.coverage.toFixed(3)}`);
   }
+  log("scoring candidate targets");
   const candidates = [];
   for (let y = 0.25; y <= 0.5; y += 0.025) for (let x = 0.4; x <= 0.8; x += 0.025) {
     const candidate = { x: x * width, y: y * height, r: Math.min(width, height) * 0.025 };
     candidates.push({ x: Number(x.toFixed(3)), y: Number(y.toFixed(3)), ...inspect(lastDye, fluid.dyeW, fluid.dyeH, candidate, width, height) });
   }
   candidates.sort((a, b) => b.fill - a.fill);
+  log(`done: ${candidates.length} candidates scored, writing report`);
   console.log(JSON.stringify({ id, width, height, seconds, configuration, target: setup.target, maximumFill, maximumCoverage, bestHold, completedAt,
     elapsedMs: Math.round(performance.now() - started), observations, bestTargets: candidates.slice(0, 6), errors }, null, 2));
 } finally { destroyFluid(fluid); gpu.dispose(); }
