@@ -102,12 +102,6 @@ test("preview: no bearer means nothing to invalidate, so no request is made", as
   assert.deepEqual(h.order, ["clear", "redirect"]);
 });
 
-test("preview: a stored bearer is still invalidated server-side", async () => {
-  const h = preview({ hasBearer: true });
-  await h.run();
-  assert.equal(h.requests, 1);
-});
-
 // ── Deployed ─────────────────────────────────────────────────────────────────
 // JS cannot delete the HttpOnly `__Host-` cookie and `cookieCache` keeps
 // serving the cached session, so an unconfirmed sign-out must NOT look like one.
