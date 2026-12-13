@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import * as Slider from "@radix-ui/react-slider";
 import { Bookmark, Dices, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import {
@@ -47,9 +47,18 @@ export function SimPanel({
 }) {
   const [open, setOpen] = useState(false);
   const [fine, setFine] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (wasOpen.current) triggerRef.current?.focus();
+      wasOpen.current = false;
+      return;
+    }
+    wasOpen.current = true;
+    closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
@@ -73,9 +82,9 @@ export function SimPanel({
       <StylePicker look={look} onLook={onLook} />
       <button
         type="button"
+        ref={triggerRef}
         aria-label="Open simulation lab"
         aria-expanded={open}
-        aria-hidden={open}
         tabIndex={open ? -1 : 0}
         onClick={() => setOpen(true)}
         className={cn(
@@ -118,7 +127,7 @@ export function SimPanel({
             <IconBtn label="Reset parameters" onClick={reset} disabled={!open}>
               <RotateCcw className="size-4" />
             </IconBtn>
-            <IconBtn label="Close lab" onClick={() => setOpen(false)} disabled={!open}>
+            <IconBtn buttonRef={closeRef} label="Close lab" onClick={() => setOpen(false)} disabled={!open}>
               <X className="size-4" />
             </IconBtn>
           </div>
@@ -412,11 +421,13 @@ function Chip({
 }
 
 function IconBtn({
+  buttonRef,
   label,
   onClick,
   disabled,
   children,
 }: {
+  buttonRef?: React.Ref<HTMLButtonElement>;
   label: string;
   onClick: () => void;
   disabled?: boolean;
@@ -425,6 +436,7 @@ function IconBtn({
   return (
     <button
       type="button"
+      ref={buttonRef}
       aria-label={label}
       title={label}
       disabled={disabled}

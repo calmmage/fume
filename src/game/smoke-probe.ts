@@ -21,6 +21,7 @@ export interface ProbeSample {
 }
 export interface ProbeSession {
   target: ProbeTarget;
+  shouldSample?: () => boolean;
   onSample: (sample: ProbeSample) => void;
   onError: (message: string) => void;
 }
@@ -68,6 +69,7 @@ export class SmokeProbe {
   sample(fluid: Fluid, world: World, at = performance.now() / 1000) {
     const session = this.session;
     if (!session || this.disposed || this.inFlight || at - this.last < 0.1) return;
+    if (session.shouldSample?.() === false) return;
     const revision = this.revision;
     this.last = at;
     this.inFlight = true;

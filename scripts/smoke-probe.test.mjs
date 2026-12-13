@@ -173,3 +173,20 @@ test("constructor validation, OOM and internal failures report without waiting f
     f.probe.dispose();
   }
 });
+
+test("a solved target issues no more dispatches or readbacks and retry reuses the probe", async () => {
+  const f = fixture();
+  let complete = false;
+  f.probe.configure({ ...f.config, shouldSample: () => !complete });
+  f.probe.sample(f.fluid, f.world, 0);
+  await f.settle(0);
+  complete = true;
+  for (let tick = 1; tick <= 60; tick++) f.probe.sample(f.fluid, f.world, tick / 60);
+  assert.equal(f.stats().dispatches, 1);
+  assert.equal(f.pending.length, 1);
+  f.probe.configure(f.config);
+  f.probe.sample(f.fluid, f.world, 2);
+  await f.settle(1);
+  assert.equal(f.stats().dispatches, 2);
+  f.probe.dispose();
+});
