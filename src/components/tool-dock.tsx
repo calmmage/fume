@@ -72,7 +72,7 @@ export function ToolDock({
   blowing: boolean;
   coarse: boolean;
   roomAvailable?: boolean;
-  onTool: (t: ToolKind) => void;
+  onTool: (t: ToolKind, keyboard: boolean) => void;
   onHeldToolActive: (on: boolean) => void;
   onClear: () => void;
   onBlow: (on: boolean) => void;
@@ -139,7 +139,7 @@ export function ToolDock({
               title={`${item.id === "hand" ? roomAvailable ? "Drag placed tools or pan empty space" : "Drag placed tools" : item.id === "wand" ? toolHint(item.id) : `Click to place · ${toolHint(item.id)}`}${roomAvailable ? " · Scroll moves the room" : ""}${ADJUST_HINTS[item.id] ? ` · ${ADJUST_HINTS[item.id]}` : ""}`}
               aria-label={item.label}
               aria-pressed={selected}
-              onClick={() => onTool(item.id)}
+              onClick={(event) => onTool(item.id, event.detail === 0)}
               className={cn(
                 "flex size-11 items-center justify-center rounded-[6px] transition-colors duration-150",
                 selected ? "bg-fg text-bg" : "text-muted hover:text-fg",
@@ -173,12 +173,13 @@ export function ToolDock({
             blowing ? "border-fg/25 bg-fg/90 text-bg" : "border-border bg-surface/45 text-fg",
           )}
           onPointerDown={(e) => {
+            if (!e.isPrimary) return;
             e.preventDefault();
             (e.currentTarget as HTMLButtonElement).setPointerCapture(e.pointerId);
             onBlow(true);
           }}
-          onPointerUp={() => onBlow(false)}
-          onPointerCancel={() => onBlow(false)}
+          onPointerUp={(e) => e.isPrimary && onBlow(false)}
+          onPointerCancel={(e) => e.isPrimary && onBlow(false)}
           onKeyDown={(e) => {
             if (e.code !== "Space" && e.code !== "Enter") return;
             e.preventDefault();

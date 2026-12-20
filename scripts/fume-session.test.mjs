@@ -41,7 +41,12 @@ async function mount(t) {
   Object.assign(globalThis, { window, document, cancelAnimationFrame() {} });
   const box = { left: 20, top: 30, width: 1000, height: 700 };
   const canvas = new EventTarget();
-  Object.assign(canvas, { style: {}, getBoundingClientRect: () => box, setPointerCapture() {} });
+  Object.assign(canvas, {
+    style: {},
+    getBoundingClientRect: () => box,
+    setPointerCapture() {},
+    focus() {},
+  });
   let hud;
   const game = new FumeGame(canvas, (value) => {
     hud = value;
@@ -70,8 +75,32 @@ async function mount(t) {
     event("pointerdown", x, y, extra);
     event("pointerup", x, y, extra);
   };
-  return { game, box, window, event, click, hud: () => hud };
+  return { game, canvas, box, window, event, click, hud: () => hud };
 }
+
+test("panning, placing, dragging and blowing tolerate unavailable pointer capture", async (t) => {
+  const { game, canvas, click, event } = await mount(t);
+  const capture = t.mock.method(canvas, "setPointerCapture", () => {
+    throw new DOMException("Pointer is no longer active", "NotFoundError");
+  });
+
+  game.setTool("hand");
+  click(200, 200, { pointerId: 11 });
+  game.setTool("fan");
+  click(450, 400, { pointerId: 12 });
+  game.setTool("hand");
+  click(450, 400, { pointerId: 13 });
+  game.setTool("wand");
+  event("pointerdown", 600, 450, { pointerId: 14 });
+  assert.equal(game.world.blowing, true);
+  event("pointerup", 600, 450, { pointerId: 14 });
+  assert.equal(game.world.blowing, false);
+
+  assert.deepEqual(
+    capture.mock.calls.map((call) => call.arguments),
+    [[11], [12], [13], [14]],
+  );
+});
 
 test("playground world, queued smoke, time and fractional accumulator survive challenge/retry/resize exactly", async (t) => {
   const { game, box, window } = await mount(t);
@@ -366,4 +395,175 @@ test("asynchronous allocation rollback restores CPU session and reports a dismis
   game.leaveChallenge();
   live("late allocation failure after return");
   assert.equal(hud().sessionNotice, null);
+});
+
+test("completion ends measurement until a new attempt, without losing the success state", async (t) => {
+  const { game, hud } = await mount(t);
+  game.enterChallenge("draft", game.world.params);
+  const first = game.renderer.probe;
+  for (let n = 0; n <= 15; n++) {
+    first.onSample({ fill: 0.5, coverage: 0.5, at: n / 10 });
+  }
+  assert.equal(hud().challenge.status, "complete");
+  assert.equal(first.shouldSample(), false);
+  first.onError("late measurement error");
+  assert.equal(hud().challenge.status, "complete");
+  game.retryChallenge();
+  assert.equal(first.shouldSample(), false);
+  assert.equal(game.renderer.probe.shouldSample(), true);
+  assert.equal(hud().challenge.hold, 0);
+  game.leaveChallenge();
+  assert.equal(game.renderer.probe.shouldSample(), false);
+});
+
+test("pause parks both loops, rejects late input and samples, and resumes exactly once", async (t) => {
+  const { game, window, hud, click } = await mount(t);
+  const queued = new Map();
+  let next = 0;
+  globalThis.requestAnimationFrame = (callback) => {
+    queued.set(++next, callback);
+    return next;
+  };
+  globalThis.cancelAnimationFrame = (id) => queued.delete(id);
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+  });
+  const draw = t.mock.method(game.renderer, "draw");
+  game.start();
+  game.setPlaying(true);
+  game.setTool("wand");
+  game.holdBlow(true);
+  game.frame(game.last + 33);
+  queued.delete(1);
+  assert.ok(game.world.bubbles.length);
+  window.dispatchEvent(new Event("blur"));
+  const time = game.world.time;
+  assert.equal(hud().paused, true);
+  assert.equal(game.world.blowing, false);
+  assert.equal(queued.size, 0);
+  game.holdBlow(true);
+  click(330, 320);
+  game.frame(game.last + 5000);
+  assert.equal(game.world.time, time);
+  assert.equal(game.world.blowing, false);
+  assert.equal(draw.mock.callCount(), 1);
+  assert.equal(game.world.playing, true);
+  game.setPaused(false);
+  game.setPaused(false);
+  assert.equal(queued.size, 1);
+  game.enterChallenge("draft", game.world.params);
+  const probe = game.renderer.probe;
+  document.hidden = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(hud().paused, true);
+  assert.equal(probe.shouldSample(), false);
+  probe.onSample({ fill: 1, coverage: 1, at: 10 });
+  assert.equal(hud().challenge.probeReady, false);
+  game.setPaused(false);
+  assert.equal(probe.shouldSample(), true);
+  game.leaveChallenge();
+  assert.equal(game.world.time, time);
+  assert.equal(queued.size, 1);
+});
+
+test("canvas keys place once at the projected pointer and respect challenge limits", async (t) => {
+  const { game, canvas, hud } = await mount(t);
+  const key = (key, extra = {}) =>
+    game.onKeyDown({
+      target: canvas,
+      key,
+      code: key,
+      preventDefault() {},
+      ...extra,
+    });
+  game.world.look.room = true;
+  game.world.look.roomStyle = "geometry";
+  game.world.look.parallaxX = 0.25;
+  const x = game.world.pointerX;
+  key("ArrowRight", { target: document.body });
+  key("ArrowRight", { metaKey: true });
+  key("ArrowRight");
+  assert.equal(game.world.pointerX, x + 24);
+  const point = screenToWorld(game.world, x + 24, game.world.pointerY);
+  key("Enter");
+  key("Enter", { repeat: true });
+  assert.equal(hud().gadgetCount, 1);
+  assert.equal(game.world.gadgets.find((g) => !g.bound).x, point.x);
+  game.enterChallenge("draft", game.world.params);
+  game.selectChallengeTool("fan");
+  key("Enter");
+  key("Enter");
+  assert.equal(hud().challenge.kit[0].remaining, 0);
+  assert.equal(hud().challenge.tools.length, 2);
+  assert.equal(hud().tool, "hand");
+});
+
+test("Wand keys release a real bubble, pop it once and never carry Space across tools", async (t) => {
+  const { game, canvas } = await mount(t);
+  const key = (code, repeat = false) =>
+    game.onKeyDown({
+      target: canvas,
+      key: code,
+      code,
+      repeat,
+      preventDefault() {},
+    });
+  game.setTool("wand");
+  game.setPlaying(true);
+  key("Space");
+  for (let n = 0; n < 40; n++) stepWorld(game.world, STEP);
+  game.onKeyUp({ code: "Space" });
+  assert.equal(game.world.blowing, false);
+  key("ArrowUp");
+  key("ArrowUp");
+  key("Enter");
+  key("Enter", true);
+  assert.equal(game.world.pops, 1);
+  assert.ok(game.world.fluidSplats.length > 0);
+  key("Space");
+  game.setTool("candle");
+  game.setTool("wand");
+  key("Space", true);
+  assert.equal(game.world.blowing, false);
+});
+
+test("a second finger cannot steal Wand, pan or tool drag from the active pointer", async (t) => {
+  const { game, event, click } = await mount(t);
+  const primary = { pointerId: 7, pointerType: "touch" };
+  const other = { pointerId: 8, pointerType: "touch" };
+  const interrupt = () => {
+    event("pointerdown", 150, 150, other);
+    event("pointermove", 190, 200, other);
+    event("pointercancel", 190, 200, other);
+    event("pointerup", 190, 200, other);
+  };
+  game.setTool("wand");
+  event("pointerdown", 420, 380, primary);
+  interrupt();
+  assert.equal(game.world.blowing, true);
+  assert.equal(game.world.pointerX, 420);
+  event("pointerup", 420, 380, primary);
+  assert.equal(game.world.blowing, false);
+  game.setTool("hand");
+  event("pointerdown", 320, 220, primary);
+  interrupt();
+  assert.equal(game.world.look.dragging, true);
+  event("pointerup", 320, 220, primary);
+  game.setTool("candle");
+  click(420, 380, primary);
+  game.setTool("hand");
+  event("pointerdown", 420, 380, primary);
+  const id = game.world.dragId;
+  assert.ok(id != null);
+  interrupt();
+  assert.equal(game.world.dragId, id);
+  event("pointermove", 470, 300, primary);
+  assert.equal(game.world.gadgets.find((g) => g.id === id).x, 470);
+  event("pointercancel", 470, 300, primary);
+  assert.equal(game.world.dragId, null);
+  game.setTool("fan");
+  click(200, 240, other);
+  assert.equal(game.world.gadgets.filter((g) => !g.bound).length, 2);
 });

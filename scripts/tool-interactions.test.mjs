@@ -54,9 +54,11 @@ function mountGame(t) {
   const previous = { window: globalThis.window, document: globalThis.document, cancelAnimationFrame: globalThis.cancelAnimationFrame };
   Object.assign(globalThis, { window: win, document: doc, cancelAnimationFrame() {} });
   const canvas = new EventTarget();
-  Object.assign(canvas, { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 700 }), setPointerCapture() {} });
+  Object.assign(canvas, { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 700 }), setPointerCapture() {}, focus() {} });
   const snapshots = [];
   const game = new FumeGame(canvas, (snapshot) => snapshots.push(snapshot));
+  // These synchronous input tests begin after the GPU-ready gate.
+  game.renderer = { resize() {}, draw() {}, dispose() {} };
   game.world.look.room = false;
   t.after(() => { game.destroy(); Object.assign(globalThis, previous); });
   const event = (type, x, y, extra = {}) => {

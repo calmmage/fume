@@ -206,7 +206,7 @@ export function ChallengePanel({
   onLeave: () => void;
   onRetry: () => void;
   onNext: () => void;
-  onTool: (kind: ChallengeToolKind | null) => void;
+  onTool: (kind: ChallengeToolKind | null, keyboard: boolean) => void;
   onSelect: (id: number | null) => void;
   onAngle: (degrees: number) => void;
   onRemove: () => void;
@@ -301,7 +301,7 @@ export function ChallengePanel({
             <button
               type="button"
               aria-pressed={challenge.placement === null}
-              onClick={() => onTool(null)}
+              onClick={(event) => onTool(null, event.detail === 0)}
               className={`${BUTTON} ${challenge.placement === null ? "bg-fg text-bg hover:bg-fg/90" : "text-fg/75"}`}
             >
               <Hand aria-hidden className="size-4 shrink-0" /> Move
@@ -321,7 +321,7 @@ export function ChallengePanel({
                       ? `Place ${item.label.toLowerCase()}, ${item.remaining} remaining`
                       : `${toolLabel(kind)} not in this kit`
                   }
-                  onClick={() => onTool(kind)}
+                  onClick={(event) => onTool(kind, event.detail === 0)}
                   className={`${BUTTON} ${active ? "bg-fg text-bg hover:bg-fg/90" : "text-fg/75"}`}
                 >
                   <Icon aria-hidden className="size-4 shrink-0" />

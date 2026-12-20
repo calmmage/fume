@@ -65,6 +65,9 @@ export interface HudSnapshot {
   blowing: boolean;
   bubbleCount: number;
   playing: boolean;
+  paused: boolean;
+  pauseReason: string | null;
+  gpuReady: boolean;
   floaters: Floater[];
   width: number;
   height: number;
@@ -87,8 +90,11 @@ export class FumeGame {
   private acc = 0;
   private last = 0;
   private running = false;
+  private paused = false;
+  private muted = true;
+  private pauseReason: string | null = null;
   private keys = new Set<string>();
-  private blowPointer: number | null = null;
+  private activePointer: number | null = null;
   private uiBlow = false;
   private panning = false;
   private panX = 0;
@@ -122,12 +128,35 @@ export class FumeGame {
     void this.boot();
   }
 
+  private get acceptsInput() {
+    return !this.paused && !!this.renderer && !this.glError && !this.disposed;
+  }
+
   start() {
-    if (this.running) return;
+    if (this.running || !this.acceptsInput) return;
     this.running = true;
     this.last = performance.now();
-    this.acc = 0;
     this.raf = requestAnimationFrame(this.frame);
+  }
+
+  stop() {
+    this.running = false;
+    cancelAnimationFrame(this.raf);
+  }
+
+  setPaused(paused: boolean, reason: string | null = null) {
+    if (this.paused === paused || !this.renderer || this.glError || this.disposed) return;
+    if (!paused && document.hidden) return;
+    this.clearInput();
+    this.paused = paused;
+    this.pauseReason = paused ? reason : null;
+    this.audio.setMuted(paused || this.muted);
+    if (paused) this.stop();
+    else {
+      if (this.logicalSizeLocked) this.resize();
+      this.start();
+    }
+    this.emitHud();
   }
 
   setPlaying(playing: boolean) {
@@ -140,7 +169,8 @@ export class FumeGame {
   }
 
   setMuted(muted: boolean) {
-    this.audio.setMuted(muted);
+    this.muted = muted;
+    this.audio.setMuted(this.paused || muted);
   }
 
   setParams(params: SimParams) {
@@ -175,6 +205,7 @@ export class FumeGame {
 
   holdBlow(on: boolean) {
     if (this.challenge) return;
+    if (on && !this.acceptsInput) return;
     this.uiBlow = on;
     this.applyBlow();
   }
@@ -191,13 +222,14 @@ export class FumeGame {
       ((tool !== "fan" && tool !== "block") || !this.availableChallengeTool(tool))
     )
       return;
+    if (tool !== this.world.tool) this.activePointer = null;
     setTool(this.world, tool);
     if (this.challenge) setHeldToolActive(this.world, false);
     this.panning = false;
     this.world.look.dragging = false;
     if (tool !== "wand") {
+      this.keys.clear();
       this.uiBlow = false;
-      this.blowPointer = null;
       this.applyBlow();
     }
     this.syncCursor();
@@ -217,7 +249,7 @@ export class FumeGame {
   }
 
   enterChallenge(id: ChallengeId, keptParams: SimParams): boolean {
-    if (!this.renderer || this.disposed || this.glError) return false;
+    if (!this.renderer || this.disposed || this.glError || this.paused) return false;
     let setup: ChallengeSetup;
     try {
       getChallenge(id);
@@ -256,7 +288,7 @@ export class FumeGame {
       this.showAllocationNotice(allocationError);
       return false;
     }
-    this.onBlur();
+    this.clearInput();
     if (!this.parked) this.parked = { world: this.world, acc: this.acc };
     this.world = setup.world;
     this.challenge = attempt;
@@ -295,7 +327,7 @@ export class FumeGame {
 
   leaveChallenge(): void {
     if (!this.parked) return;
-    this.onBlur();
+    this.clearInput();
     this.renderer?.restoreSession();
     this.world = this.parked.world;
     this.acc = this.parked.acc;
@@ -375,16 +407,24 @@ export class FumeGame {
   }
 
   private challengeProbe(attempt: ChallengeSession): ProbeSession {
+    const active = () =>
+      !this.disposed &&
+      this.challenge === attempt &&
+      !attempt.error &&
+      !this.glError &&
+      !attempt.progress.complete;
+    const shouldSample = () => active() && !this.paused;
     return {
       target: { ...attempt.setup.target, visibleOpacity: VISIBLE_OPACITY },
+      shouldSample,
       onSample: (sample) => {
-        if (this.disposed || this.challenge !== attempt || attempt.error || this.glError) return;
+        if (!shouldSample()) return;
         attempt.probeReady = true;
         attempt.progress = advanceChallengeProgress(attempt.progress, sample);
         this.emitHud();
       },
       onError: (message) => {
-        if (this.disposed || this.challenge !== attempt) return;
+        if (!active()) return;
         attempt.error = `Smoke measurement unavailable: ${message}`;
         this.emitHud();
       },
@@ -437,8 +477,7 @@ export class FumeGame {
 
   destroy() {
     this.disposed = true;
-    this.running = false;
-    cancelAnimationFrame(this.raf);
+    this.stop();
     this.unbind();
     this.audio.dispose();
     this.renderer?.dispose();
@@ -463,6 +502,7 @@ export class FumeGame {
       renderer.resize(w, h, Math.min(2, window.devicePixelRatio || 1));
       this.renderer = renderer;
       this.glError = null;
+      if (document.hidden) this.onBlur();
       this.emitHud();
     } catch (err) {
       if (this.disposed) return;
@@ -514,6 +554,11 @@ export class FumeGame {
   }
 
   private resize = () => {
+    // Defer surface reconfiguration so resizing a paused tab cannot clear its last frame.
+    if (this.paused) {
+      this.logicalSizeLocked = true;
+      return;
+    }
     const { w, h } = this.cssSize();
     if (!this.logicalSizeLocked) resizeWorld(this.world, w, h);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -537,10 +582,30 @@ export class FumeGame {
     );
   }
 
+  private popAt(x: number, y: number) {
+    const hit = hitBubble(this.world, x, y);
+    if (!hit) return false;
+    const scored = this.world.playing && this.world.time >= this.world.scoreArmed;
+    popBubble(this.world, hit, x, y, scored);
+    this.emitHud();
+    return true;
+  }
+
+  private capturePointer(pointerId: number) {
+    this.activePointer = pointerId;
+    try {
+      this.canvas.setPointerCapture(pointerId);
+    } catch {
+      // The interaction can continue inside the canvas without capture.
+    }
+  }
+
   private onPointerDown = (e: PointerEvent) => {
+    if (!this.acceptsInput || this.activePointer !== null) return;
     this.audio.unlock();
     const s = this.toLocal(e);
     if (!s.inside) return;
+    this.canvas.focus({ preventScroll: true });
     this.moveInputPointer(s.x, s.y);
     const p = screenToWorld(this.world, s.x, s.y);
     const right = e.button === 2 || e.ctrlKey || e.metaKey;
@@ -563,11 +628,7 @@ export class FumeGame {
       if (gadget && this.canEditGadget(gadget)) {
         beginGadgetDrag(this.world, gadget, p.x, p.y, "move");
         if (this.challenge) this.world.look.dragging = true;
-        try {
-          this.canvas.setPointerCapture(e.pointerId);
-        } catch {
-          /* ignore */
-        }
+        this.capturePointer(e.pointerId);
         return;
       }
       this.panning = true;
@@ -579,11 +640,7 @@ export class FumeGame {
       this.panStamp = e.timeStamp;
       this.world.look.dragging = true;
       this.syncCursor();
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
+      this.capturePointer(e.pointerId);
       return;
     }
     if (this.world.tool !== "wand") {
@@ -592,36 +649,23 @@ export class FumeGame {
         const mode =
           g.kind === "block" ? "draw" : g.kind === "fan" || g.kind === "smoke" ? "aim" : "move";
         beginGadgetDrag(this.world, g, p.x, p.y, mode);
-        try {
-          this.canvas.setPointerCapture(e.pointerId);
-        } catch {
-          /* ignore */
-        }
+        this.capturePointer(e.pointerId);
       }
       this.emitHud();
       return;
     }
-    const hit = hitBubble(this.world, p.x, p.y);
-    if (hit) {
-      const scored = this.world.playing && this.world.time >= this.world.scoreArmed;
-      popBubble(this.world, hit, p.x, p.y, scored);
-      this.emitHud();
-      return;
-    }
+    if (this.popAt(p.x, p.y)) return;
     if (this.world.tool === "wand") {
-      this.blowPointer = e.pointerId;
+      this.capturePointer(e.pointerId);
       this.applyBlow();
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
     }
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    if (!this.acceptsInput || (this.activePointer !== null && this.activePointer !== e.pointerId))
+      return;
     const s = this.toLocal(e);
-    if (!s.inside && !this.panning && this.world.dragId == null && this.blowPointer == null) return;
+    if (!s.inside && this.activePointer === null) return;
     if (this.panning) {
       if (Math.hypot(s.x - this.tapX, s.y - this.tapY) > 7) this.handTap = false;
       const dt = Math.max(0.008, (e.timeStamp - this.panStamp) / 1000);
@@ -650,6 +694,8 @@ export class FumeGame {
   }
 
   private onPointerUp = (e: PointerEvent) => {
+    if (!this.acceptsInput || this.activePointer !== e.pointerId) return;
+    this.activePointer = null;
     if (this.panning) {
       const tap = this.handTap;
       const x = this.tapX;
@@ -660,18 +706,10 @@ export class FumeGame {
       this.syncCursor();
       if (tap) {
         const w = screenToWorld(this.world, x, y);
-        const hit = hitBubble(this.world, w.x, w.y);
-        if (hit) {
-          const scored = this.world.playing && this.world.time >= this.world.scoreArmed;
-          popBubble(this.world, hit, w.x, w.y, scored);
-          this.emitHud();
-        }
+        this.popAt(w.x, w.y);
       }
     }
-    if (this.blowPointer === e.pointerId) {
-      this.blowPointer = null;
-      this.applyBlow();
-    }
+    this.applyBlow();
     if (this.world.dragId != null) {
       if (this.challenge && this.world.dragMode === "move") this.world.look.dragging = false;
       endGadgetDrag(this.world);
@@ -681,11 +719,13 @@ export class FumeGame {
   };
 
   private onPointerCancel = (e: PointerEvent) => {
+    if (this.activePointer !== e.pointerId) return;
     this.handTap = false;
     this.onPointerUp(e);
   };
 
   private onWheel = (e: WheelEvent) => {
+    if (!this.acceptsInput) return;
     // Browsers send Ctrl-wheel for trackpad pinch; leave native zoom alone.
     if (e.ctrlKey || e.metaKey) return;
     e.preventDefault();
@@ -738,7 +778,43 @@ export class FumeGame {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (e.code !== "Space" || e.defaultPrevented || this.world.tool !== "wand") return;
+    if (!this.acceptsInput) return;
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (e.target === this.canvas && this.world.dragId == null && !this.panning) {
+      const arrow = {
+        ArrowLeft: [-24, 0],
+        ArrowRight: [24, 0],
+        ArrowUp: [0, -24],
+        ArrowDown: [0, 24],
+      }[e.key];
+      if (arrow) {
+        e.preventDefault();
+        if (this.world.tool === "hand") {
+          panRoom(this.world, arrow[0], arrow[1], 1 / 60);
+          this.world.look.panVx = this.world.look.panVy = 0;
+        } else {
+          this.moveInputPointer(
+            Math.min(this.world.w, Math.max(0, this.world.pointerX + arrow[0])),
+            Math.min(this.world.h, Math.max(0, this.world.pointerY + arrow[1])),
+          );
+        }
+        return;
+      }
+      if (e.key === "Enter" && this.world.tool !== "hand") {
+        e.preventDefault();
+        if (e.repeat) return;
+        const point = screenToWorld(this.world, this.world.pointerX, this.world.pointerY);
+        if (this.world.tool === "wand") {
+          this.popAt(point.x, point.y);
+          return;
+        }
+        this.placeAt(point.x, point.y);
+        this.finishChallengePlacement();
+        this.emitHud();
+        return;
+      }
+    }
+    if (e.code !== "Space" || this.world.tool !== "wand") return;
     // A focused control owns its keyboard input; the shortcut belongs to the room.
     if (
       e.target !== this.canvas &&
@@ -747,6 +823,7 @@ export class FumeGame {
     )
       return;
     e.preventDefault();
+    if (e.repeat) return;
     this.audio.unlock();
     this.keys.add(e.code);
     this.applyBlow();
@@ -757,9 +834,9 @@ export class FumeGame {
     if (e.code === "Space") this.applyBlow();
   };
 
-  private onBlur = () => {
+  private clearInput = () => {
     this.keys.clear();
-    this.blowPointer = null;
+    this.activePointer = null;
     this.uiBlow = false;
     this.panning = false;
     this.handTap = false;
@@ -771,6 +848,12 @@ export class FumeGame {
     this.applyBlow();
   };
 
+  private onBlur = () => {
+    this.setPaused(true, "Paused while you were away");
+  };
+
+  private onContextMenu = (e: Event) => e.preventDefault();
+
   private syncCursor() {
     this.canvas.style.cursor = this.panning ? "grabbing" : this.world.tool === "hand" ? "grab" : "";
   }
@@ -778,7 +861,7 @@ export class FumeGame {
   private applyBlow() {
     const blowing =
       this.world.tool === "wand" &&
-      (this.keys.has("Space") || this.blowPointer != null || this.uiBlow);
+      (this.keys.has("Space") || this.activePointer != null || this.uiBlow);
     if (blowing && !this.world.blowing) {
       beginBlow(this.world);
       this.audio.startBlow();
@@ -798,8 +881,9 @@ export class FumeGame {
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
     this.canvas.addEventListener("pointercancel", this.onPointerCancel);
+    this.canvas.addEventListener("lostpointercapture", this.onPointerCancel);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
-    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    this.canvas.addEventListener("contextmenu", this.onContextMenu);
     this.resize();
   }
 
@@ -813,7 +897,9 @@ export class FumeGame {
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
     this.canvas.removeEventListener("pointercancel", this.onPointerCancel);
+    this.canvas.removeEventListener("lostpointercapture", this.onPointerCancel);
     this.canvas.removeEventListener("wheel", this.onWheel);
+    this.canvas.removeEventListener("contextmenu", this.onContextMenu);
   }
 
   private onVis = () => {
@@ -830,6 +916,9 @@ export class FumeGame {
       blowing: this.world.blowing,
       bubbleCount: this.world.bubbles.length,
       playing: this.world.playing,
+      paused: this.paused,
+      pauseReason: this.pauseReason,
+      gpuReady: this.renderer !== null && !this.glError,
       floaters: this.world.floaters.slice(),
       width: this.world.w,
       height: this.world.h,
@@ -845,6 +934,9 @@ export class FumeGame {
   private expose() {
     window.__fume = {
       getState: () => ({
+        time: this.world.time,
+        paused: this.paused,
+        gpuReady: this.renderer !== null && !this.glError,
         score: this.world.score,
         bubbles: this.world.bubbles.length,
         playing: this.world.playing,
@@ -906,6 +998,9 @@ declare global {
   interface Window {
     __fume?: {
       getState: () => {
+        time: number;
+        paused: boolean;
+        gpuReady: boolean;
         score: number;
         bubbles: number;
         playing: boolean;

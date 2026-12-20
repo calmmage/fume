@@ -19,6 +19,7 @@ import {
 } from "@/game/challenges";
 import { ChallengeOverlay, ChallengePanel, ChallengePicker } from "@/components/challenge-panel";
 import { SimPanel } from "@/components/sim-panel";
+import { RoomPlayback } from "@/components/room-playback";
 import { ToolDock } from "@/components/tool-dock";
 import type { ToolKind } from "@/game/tools";
 
@@ -30,6 +31,9 @@ const EMPTY: HudSnapshot = {
   blowing: false,
   bubbleCount: 0,
   playing: true,
+  paused: false,
+  pauseReason: null,
+  gpuReady: false,
   floaters: [],
   width: 1,
   height: 1,
@@ -110,7 +114,6 @@ export function FumeApp() {
     game.setLook(lookNext);
     game.setMuted(true);
     game.setPlaying(true);
-    game.start();
     const mq = window.matchMedia("(pointer: coarse)");
     setCoarse(mq.matches);
     const onMq = () => setCoarse(mq.matches);
@@ -124,27 +127,32 @@ export function FumeApp() {
   }, []);
 
   useEffect(() => {
+    const game = gameRef.current;
+    if (!game || !hud.gpuReady || hud.paused) return;
+    game.start();
+    return () => game.stop();
+  }, [hud.gpuReady, hud.paused]);
+
+  useEffect(() => {
+    // Only legacy pixel-layer presets need a second canvas.
+    const room = roomRef.current;
+    if (!room || !look.pixel || hud.paused || !hud.gpuReady) return;
     let frame = 0;
     const tick = () => {
-      const room = roomRef.current;
       const state = gameRef.current?.frameState();
-      if (room && state?.look.pixel) {
-        room.style.opacity = "1";
-        paintLayerRoom(room, {
-          palette: state.look.palette,
-          cols: state.look.pixelCols,
-          parallaxX: state.look.parallaxX,
-          parallaxY: state.look.parallaxY,
-          time: state.time,
-        });
-      } else if (room) {
-        room.style.opacity = "0";
-      }
+      if (!state) return;
+      paintLayerRoom(room, {
+        palette: state.look.palette,
+        cols: state.look.pixelCols,
+        parallaxX: state.look.parallaxX,
+        parallaxY: state.look.parallaxY,
+        time: state.time,
+      });
       frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
+    tick();
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [look.pixel, hud.gpuReady, hud.paused]);
 
   useEffect(() => {
     gameRef.current?.setMuted(muted);
@@ -224,6 +232,13 @@ export function FumeApp() {
     }
   };
 
+  const chooseTool = (tool: ToolKind | null, keyboard: boolean) => {
+    if (challenge && (tool === null || tool === "fan" || tool === "block"))
+      gameRef.current?.selectChallengeTool(tool);
+    else if (tool) gameRef.current?.setTool(tool);
+    if (keyboard) canvasRef.current?.focus({ preventScroll: true });
+  };
+
   const nextChallenge = challenge
     ? CHALLENGES[CHALLENGES.findIndex((item) => item.id === challenge.id) + 1]
     : undefined;
@@ -234,19 +249,46 @@ export function FumeApp() {
         ref={roomRef}
         aria-hidden
         className="pointer-events-none absolute inset-0 size-full"
-        style={{ imageRendering: "pixelated", opacity: 0 }}
+        style={{ imageRendering: "pixelated", opacity: look.pixel ? 1 : 0 }}
       />
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 z-[1] size-full touch-none"
+        className="absolute inset-0 z-[1] size-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/60"
         style={{ touchAction: "none" }}
+        tabIndex={hud.gpuReady && !hud.paused ? 0 : -1}
+        aria-describedby="room-keys"
         aria-label="Smoke lab canvas"
       />
 
-      {hud.glError ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-[max(5.5rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-6">
-          <p className="max-w-md rounded-md border border-border bg-surface/90 px-4 py-3 text-center text-sm text-muted backdrop-blur-sm">
-            {hud.glError}
+      <p id="room-keys" className="sr-only">
+        {hud.tool === "wand"
+          ? "Arrows move the wand. Hold Space to blow. Enter pops a bubble at the pointer."
+          : hud.tool !== "hand"
+            ? "Arrows move the tool. Enter places it."
+            : look.room && look.roomStyle !== "empty"
+              ? "Arrows pan the room."
+              : "Select a tool to place it."}
+      </p>
+      {hud.gpuReady && (
+        <RoomPlayback
+          paused={hud.paused}
+          reason={hud.pauseReason}
+          onPause={(paused) => gameRef.current?.setPaused(paused)}
+        />
+      )}
+
+      {!hud.gpuReady ? (
+        <div className="pointer-events-none absolute inset-x-0 top-1/3 z-30 flex justify-center px-6">
+          <p
+            role="status"
+            className="max-w-md rounded-md border border-border bg-surface/90 px-4 py-3 text-center text-sm text-muted backdrop-blur-sm"
+          >
+            {hud.glError ?? "Starting WebGPU…"}
+            {hud.glError && (
+              <span className="mt-2 block text-fg">
+                Check hardware acceleration and reload. Your saved lab settings are unchanged.
+              </span>
+            )}
           </p>
         </div>
       ) : null}
@@ -270,67 +312,69 @@ export function FumeApp() {
         </span>
       ))}
 
-      {challenge ? <ChallengeOverlay challenge={challenge} /> : null}
+      {hud.gpuReady && challenge ? <ChallengeOverlay challenge={challenge} /> : null}
 
-      <ChallengePicker
-        choices={CHALLENGES}
-        completed={completed}
-        activeId={challenge?.id ?? null}
-        open={challengesOpen}
-        onOpenChange={setChallengesOpen}
-        onChoose={onChallenge}
-        error={challengeError}
-      />
-
-      <button
-        type="button"
-        aria-label={muted ? "Unmute" : "Mute"}
-        onClick={() => setMuted((m) => !m)}
-        className="absolute top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-30 flex size-11 items-center justify-center rounded-[6px] border border-border bg-surface/70 text-fg backdrop-blur-sm transition-opacity duration-150 hover:opacity-90"
-      >
-        {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
-      </button>
-
-      {challenge ? (
-        <ChallengePanel
-          challenge={challenge}
-          nextLabel={nextChallenge ? "Next" : "Choose"}
+      <div hidden={!hud.gpuReady} inert={!hud.gpuReady}>
+        <ChallengePicker
+          choices={CHALLENGES}
+          completed={completed}
+          activeId={challenge?.id ?? null}
+          open={challengesOpen && hud.gpuReady}
+          onOpenChange={setChallengesOpen}
+          onChoose={onChallenge}
           error={challengeError}
-          onLeave={onLeaveChallenge}
-          onRetry={onRetryChallenge}
-          onNext={() => (nextChallenge ? onChallenge(nextChallenge.id) : setChallengesOpen(true))}
-          onTool={(kind) => gameRef.current?.selectChallengeTool(kind)}
-          onSelect={(id) => gameRef.current?.selectChallengeGadget(id)}
-          onAngle={(degrees) => gameRef.current?.setChallengeAngle(degrees)}
-          onRemove={() => gameRef.current?.removeChallengeGadget()}
         />
-      ) : (
-        <>
-          <ToolDock
-            tool={hud.tool}
-            heldToolActive={hud.heldToolActive}
-            gadgetCount={hud.gadgetCount}
-            blowing={hud.blowing}
-            coarse={coarse}
-            roomAvailable={look.roomStyle !== "empty"}
-            onTool={(t: ToolKind) => gameRef.current?.setTool(t)}
-            onHeldToolActive={(on) => gameRef.current?.setHeldToolActive(on)}
-            onClear={() => gameRef.current?.clearPlaced()}
-            onBlow={(on) => gameRef.current?.holdBlow(on)}
-          />
 
-          <SimPanel
-            params={params}
-            onChange={onParams}
-            look={look}
-            onLook={onLook}
-            sceneId={sceneId}
-            onScene={onScene}
-            onKeep={onKeep}
-            onResetView={() => gameRef.current?.resetView()}
+        <button
+          type="button"
+          aria-label={muted ? "Unmute" : "Mute"}
+          onClick={() => setMuted((m) => !m)}
+          className="absolute top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-30 flex size-11 items-center justify-center rounded-[6px] border border-border bg-surface/70 text-fg backdrop-blur-sm transition-opacity duration-150 hover:opacity-90"
+        >
+          {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+        </button>
+
+        {challenge ? (
+          <ChallengePanel
+            challenge={challenge}
+            nextLabel={nextChallenge ? "Next" : "Choose"}
+            error={challengeError}
+            onLeave={onLeaveChallenge}
+            onRetry={onRetryChallenge}
+            onNext={() => (nextChallenge ? onChallenge(nextChallenge.id) : setChallengesOpen(true))}
+            onTool={chooseTool}
+            onSelect={(id) => gameRef.current?.selectChallengeGadget(id)}
+            onAngle={(degrees) => gameRef.current?.setChallengeAngle(degrees)}
+            onRemove={() => gameRef.current?.removeChallengeGadget()}
           />
-        </>
-      )}
+        ) : (
+          <>
+            <ToolDock
+              tool={hud.tool}
+              heldToolActive={hud.heldToolActive}
+              gadgetCount={hud.gadgetCount}
+              blowing={hud.blowing}
+              coarse={coarse}
+              roomAvailable={look.roomStyle !== "empty"}
+              onTool={chooseTool}
+              onHeldToolActive={(on) => gameRef.current?.setHeldToolActive(on)}
+              onClear={() => gameRef.current?.clearPlaced()}
+              onBlow={(on) => gameRef.current?.holdBlow(on)}
+            />
+
+            <SimPanel
+              params={params}
+              onChange={onParams}
+              look={look}
+              onLook={onLook}
+              sceneId={sceneId}
+              onScene={onScene}
+              onKeep={onKeep}
+              onResetView={() => gameRef.current?.resetView()}
+            />
+          </>
+        )}
+      </div>
     </main>
   );
 }
