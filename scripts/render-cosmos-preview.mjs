@@ -20,8 +20,17 @@ const output = process.argv[2] || "/private/tmp/fume-cosmos-8k.png";
 if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1)
   throw new Error("Invalid dimensions");
 
+// Human progress goes to stderr only; stdout keeps the final summary line.
+const clockStart = performance.now();
+const stage = (label) =>
+  process.stderr.write(
+    `[cosmos ${width}x${height}] ${label} (${((performance.now() - clockStart) / 1000).toFixed(1)}s)\n`,
+  );
+
+stage("starting GPU");
 const gpu = await init({ requiredLimits: { maxTextureDimension2D: Math.max(width, height) } });
 try {
+  stage("compiling shader");
   const shader = await resolveShader({ entry: "src/game/wgsl/cosmos.wgsl", validate: "require" });
   const image = target(gpu, {
     size: [width, height],
@@ -41,10 +50,14 @@ try {
       view: { size: [width, height], camera: [0, 0], density: height / 900 },
     },
   });
+  stage(`rendering ${COSMOS_COUNT} points`);
   await pass.compile(image);
   frame(gpu, (f) => f.pass({ target: image, clear: true }, pass));
+  stage("reading pixels back");
   const rgba = await image.color.read({ mipLevel: 0, region: "all" });
+  stage("encoding PNG (pure JS, can take a while)");
   writeFileSync(output, png(width, height, rgba));
+  stage(`wrote ${output}`);
   console.log(
     `${width}×${height}: ${COSMOS_COUNT} points rendered with the runtime WGSL shader → ${output}`,
   );
