@@ -104,6 +104,8 @@ export function clampParams(input: Partial<SimParams> | null | undefined): SimPa
   if (!input) return next;
   for (const field of PARAM_FIELDS) {
     const raw = input[field.key];
+    // Tuned defaults can sit between slider ticks and must round-trip exactly.
+    if (raw === DEFAULT_PARAMS[field.key]) continue;
     if (typeof raw === "number" && Number.isFinite(raw)) {
       next[field.key] = clampParam(field, raw);
     }
