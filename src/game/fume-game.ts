@@ -58,13 +58,7 @@ interface ChallengeSession {
 }
 
 export interface HudSnapshot {
-  score: number;
-  best: number;
-  combo: number;
-  pops: number;
   blowing: boolean;
-  bubbleCount: number;
-  playing: boolean;
   paused: boolean;
   pauseReason: string | null;
   gpuReady: boolean;
@@ -909,13 +903,7 @@ export class FumeGame {
 
   private emitHud() {
     this.onHud({
-      score: this.world.score,
-      best: this.world.best,
-      combo: this.world.combo,
-      pops: this.world.pops,
       blowing: this.world.blowing,
-      bubbleCount: this.world.bubbles.length,
-      playing: this.world.playing,
       paused: this.paused,
       pauseReason: this.pauseReason,
       gpuReady: this.renderer !== null && !this.glError,

@@ -24,13 +24,7 @@ import { ToolDock } from "@/components/tool-dock";
 import type { ToolKind } from "@/game/tools";
 
 const EMPTY: HudSnapshot = {
-  score: 0,
-  best: 0,
-  combo: 0,
-  pops: 0,
   blowing: false,
-  bubbleCount: 0,
-  playing: true,
   paused: false,
   pauseReason: null,
   gpuReady: false,
